@@ -495,6 +495,11 @@ func newDevice(
 			return query
 		}
 		return func(msg []byte) ([]byte, error) {
+			// The session is reset on connect since v9.28.0.
+			if string(msg) == hwwReqReset {
+				return []byte(hwwRspAck), nil
+			}
+
 			// TODO: modularize and unit test the full hww* arbitration / canceling.
 			// 0x00 = HWW_REQ_NEW
 			require.Equal(t, byte(0x00), msg[0])
@@ -592,6 +597,17 @@ func newDevice(
 
 	// ChannelHashVerify calls DeviceInfo() to figure out if the device is initialized or not.
 	handleRequest = func(request *messages.Request) *messages.Response {
+		// The device is unlocked after pairing since v9.28.0.
+		if _, ok := request.Request.(*messages.Request_Unlock); ok {
+			require.True(t, device.supportsPairedUnlock())
+			return &messages.Response{
+				Response: &messages.Response_Unlock{
+					Unlock: &messages.UnlockResponse{
+						State: messages.UnlockResponse_DONE,
+					},
+				},
+			}
+		}
 		_, ok := request.Request.(*messages.Request_DeviceInfo)
 		require.True(t, ok)
 		return &messages.Response{
