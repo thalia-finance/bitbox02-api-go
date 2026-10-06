@@ -362,9 +362,9 @@ type BTCSignResult struct {
 	// MuSig2SessionID is the session ID the device assigned to the MuSig2 call. After a NONCE
 	// call, it must be passed to the SIGN call.
 	MuSig2SessionID []byte
-	// MuSig2Results contains the device's contribution to each MuSig2 input, keyed by input
-	// index. The Signatures entry of a MuSig2 input is always empty.
-	MuSig2Results map[uint32]*messages.BTCMuSig2Result
+	// MuSig2Results contains the device's contribution to each MuSig2 context it was not asked
+	// to skip. The Signatures entry of a MuSig2 input is always empty.
+	MuSig2Results map[BTCMuSig2Context]*messages.BTCMuSig2Result
 }
 
 func (device *Device) nonAtomicBTCSign(
@@ -414,8 +414,10 @@ func (device *Device) nonAtomicBTCSign(
 	if err != nil {
 		return nil, err
 	}
-	if muSig2 != nil && !device.SupportsBTCMuSig2() {
-		return nil, UnsupportedError(btcMuSig2MinVersion.String())
+	if muSig2 != nil {
+		if err := device.nonAtomicRequireBTCMuSig2(); err != nil {
+			return nil, err
+		}
 	}
 
 	// Every response can carry a MuSig2 contribution, so all of them are
@@ -475,7 +477,7 @@ func (device *Device) nonAtomicBTCSign(
 
 			// A MuSig2 input yields a MuSig2 contribution instead of a signature, and a
 			// MuSig2 nonce round yields no signature at all.
-			expectSignature := isInputsPass2 && input.Musig2 == nil && !muSig2.nonceRound()
+			expectSignature := isInputsPass2 && len(input.Musig2) == 0 && !muSig2.nonceRound()
 
 			// Anti-Klepto protocol not supported yet for Schnorr signatures.
 			performAntiklepto := expectSignature && !inputIsSchnorr
@@ -618,7 +620,7 @@ func (device *Device) nonAtomicBTCSign(
 				return nil, err
 			}
 		case messages.BTCSignNextResponse_MUSIG2_NONCES:
-			noncesRequest, err := muSig2.noncesRequest(next.Index)
+			noncesRequest, err := muSig2.noncesRequest(next.Index, next.Musig2Index)
 			if err != nil {
 				return nil, err
 			}
@@ -636,7 +638,7 @@ func (device *Device) nonAtomicBTCSign(
 			for index, signature := range signatures {
 				// MuSig2 inputs and nonce rounds yield no signature, their
 				// contributions are checked by muSig2.done below.
-				if muSig2.nonceRound() || tx.Inputs[index].Input.Musig2 != nil {
+				if muSig2.nonceRound() || len(tx.Inputs[index].Input.Musig2) != 0 {
 					continue
 				}
 				if len(signature) == 0 {

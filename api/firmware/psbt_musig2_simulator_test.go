@@ -344,7 +344,9 @@ func requireValidSpend(t *testing.T, packet *psbt.Packet) {
 func TestSimulatorBTCSignPSBTMuSig2(t *testing.T) {
 	testInitializedSimulators(t, func(t *testing.T, device *Device, _ *simulatorStdout) {
 		t.Helper()
-		if !device.SupportsBTCMuSig2() {
+		supported, err := device.SupportsBTCMuSig2()
+		require.NoError(t, err)
+		if !supported {
 			t.Skip("simulator does not support MuSig2")
 		}
 
@@ -402,6 +404,41 @@ func TestSimulatorBTCSignPSBTMuSig2(t *testing.T) {
 				messages.BTCCoin_TBTC, packet, opts,
 			))
 			requireMuSig2Step(t, packet, fingerprint, PSBTMuSig2StepDone)
+			requireValidSpend(t, packet)
+		})
+
+		t.Run("several spend paths", func(t *testing.T) {
+			// The device's key is part of the key path aggregate and
+			// of a leaf aggregate. It contributes nonces to both and
+			// signs the key path the software cosigner completes.
+			other, _ := newSoftwareParticipant(t, "other")
+			packet, _, scriptConfig := newSeveralSpendPathsPSBT(
+				t, wallet, other,
+			)
+			require.NoError(t, device.BTCRegisterScriptConfig(
+				messages.BTCCoin_TBTC, scriptConfig.ScriptConfig,
+				nil, "MuSig2 leaf wallet",
+			))
+			opts := options(messages.BTCMuSig2Init_NONCE, nil)
+			opts.ForceScriptConfig = scriptConfig
+
+			require.NoError(t, device.BTCSignPSBT(
+				messages.BTCCoin_TBTC, packet, opts,
+			))
+			require.Len(t, packet.Inputs[0].MuSig2PubNonces, 2)
+			requireMuSig2Step(t, packet, fingerprint, PSBTMuSig2StepWait)
+
+			software := &softwareSigner{key: wallet.softwareKey}
+			software.nonce(t, packet)
+			software.sign(t, packet)
+			requireMuSig2Step(t, packet, fingerprint, PSBTMuSig2StepSign)
+
+			opts.MuSig2.Phase = messages.BTCMuSig2Init_SIGN
+			require.NoError(t, device.BTCSignPSBT(
+				messages.BTCCoin_TBTC, packet, opts,
+			))
+			require.Len(t, packet.Inputs[0].MuSig2PartialSigs, 2)
+			requireMuSig2Step(t, packet, fingerprint, PSBTMuSig2StepWait)
 			requireValidSpend(t, packet)
 		})
 
